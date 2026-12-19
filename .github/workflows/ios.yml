@@ -20,10 +20,61 @@ jobs:
           xcodebuild -version
           ls -la ios/Oriveo/
 
-      - name: Redirect dead Microsoft ONNX Runtime SPM repo to mirror
+      - name: Clone ONNX Runtime SPM mirror & pre-download binaries (bypass SSL error)
         run: |
-          git config --global url."https://github.com/Spoken-Margins/onnxruntime-swift-package-manager.git".insteadOf "https://github.com/microsoft/onnxruntime-swift-package-manager.git"
-          git config --global url."https://github.com/Spoken-Margins/onnxruntime-swift-package-manager".insteadOf "https://github.com/microsoft/onnxruntime-swift-package-manager"
+          set -e
+          mkdir -p /tmp/onnx_mirror
+          git clone https://github.com/Spoken-Margins/onnxruntime-swift-package-manager.git /tmp/onnx_mirror/repo
+          cd /tmp/onnx_mirror/repo
+
+          echo "=== Downloading ONNX Runtime archives with curl -k ==="
+          curl -kL -o pod-archive-onnxruntime-c-1.24.2.zip \
+            "https://download.onnxruntime.ai/pod-archive-onnxruntime-c-1.24.2.zip"
+          curl -kL -o pod-archive-onnxruntime-extensions-c-0.13.0.zip \
+            "https://download.onnxruntime.ai/pod-archive-onnxruntime-extensions-c-0.13.0.zip"
+
+          ls -lh pod-archive-*.zip
+
+          echo "=== Extracting zip archives ==="
+          mkdir -p onnxruntime-c onnxruntime-extensions-c
+          unzip -q pod-archive-onnxruntime-c-1.24.2.zip -d onnxruntime-c
+          unzip -q pod-archive-onnxruntime-extensions-c-0.13.0.zip -d onnxruntime-extensions-c
+
+          ORT_XC=$(find onnxruntime-c -name "*.xcframework" -type d | head -n 1)
+          ORT_EXT_XC=$(find onnxruntime-extensions-c -name "*.xcframework" -type d | head -n 1)
+          echo "Found: $ORT_XC and $ORT_EXT_XC"
+
+          echo "=== Patching Package.swift to use local xcframeworks ==="
+          python3 - <<EOF
+          import re
+          with open("Package.swift", "r") as f:
+              content = f.read()
+
+          # Ganti binaryTarget onnxruntime menjadi path lokal
+          content = re.sub(
+              r'\.binaryTarget\(\s*name:\s*"onnxruntime"[^)]+\)',
+              '.binaryTarget(name: "onnxruntime", path: "${ORT_XC}")',
+              content,
+              flags=re.DOTALL
+          )
+          # Ganti binaryTarget onnxruntime_extensions menjadi path lokal
+          content = re.sub(
+              r'\.binaryTarget\(\s*name:\s*"onnxruntime_extensions"[^)]+\)',
+              '.binaryTarget(name: "onnxruntime_extensions", path: "${ORT_EXT_XC}")',
+              content,
+              flags=re.DOTALL
+          )
+          with open("Package.swift", "w") as f:
+              f.write(content)
+          EOF
+
+          git add Package.swift "$ORT_XC" "$ORT_EXT_XC" || true
+          git -c user.name="CI" -c user.email="ci@local" commit -m "Use local xcframeworks" || true
+
+      - name: Redirect ONNX Runtime SPM repo to patched local mirror
+        run: |
+          git config --global url."file:///tmp/onnx_mirror/repo".insteadOf "https://github.com/microsoft/onnxruntime-swift-package-manager.git"
+          git config --global url."file:///tmp/onnx_mirror/repo".insteadOf "https://github.com/microsoft/onnxruntime-swift-package-manager"
 
       - name: Build Unsigned App
         run: |
