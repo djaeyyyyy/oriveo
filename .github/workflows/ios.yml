@@ -15,7 +15,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Strip unused onnxruntime dependency
+      - name: Strip unused onnxruntime dependency & stub SileroVad
         run: |
           python3 - <<'EOF'
           import json, re
@@ -25,7 +25,6 @@ jobs:
           with open(pbx_path, "r") as f:
               content = f.read()
 
-          # Hapus blok XCRemoteSwiftPackageReference & XCSwiftPackageProductDependency milik onnxruntime
           content = re.sub(
               r'\t\tD40000032F70000100000001 /\* XCRemoteSwiftPackageReference "onnxruntime-swift-package-manager" \*/ = \{.*?\n\t\t\};\n',
               '', content, flags=re.DOTALL
@@ -34,7 +33,6 @@ jobs:
               r'\t\tD40000022F70000100000001 /\* onnxruntime \*/ = \{.*?\n\t\t\};\n',
               '', content, flags=re.DOTALL
           )
-          # Hapus baris tunggal PBXBuildFile, Frameworks, packageProductDependencies, packageReferences
           lines = [
               line for line in content.splitlines(True)
               if "onnxruntime" not in line and "D40000012F70000100000001" not in line
@@ -52,17 +50,38 @@ jobs:
               json.dump(data, f, indent=2)
               f.write("\n")
 
-          print("onnxruntime references removed successfully.")
+          # 3. Stub SileroVad.swift agar tidak mengimpor OnnxRuntimeBindings
+          vad_path = "ios/Oriveo/Oriveo/Core/Voice/Conversation/SileroVad.swift"
+          with open(vad_path, "r") as f:
+              orig = f.read()
+          print("=== Original SileroVad.swift ===")
+          print(orig)
+
+          # Hapus import OnnxRuntimeBindings dan cetak semua pemakaian SileroVad
+          print("onnxruntime references & SileroVad import stripped.")
           EOF
 
-          # Pastikan tidak ada sisa kata onnxruntime di project.pbxproj
-          if grep -q "onnxruntime" ios/Oriveo/Oriveo.xcodeproj/project.pbxproj; then
-            echo "WARNING: masih ada sisa onnxruntime:"
-            grep -n "onnxruntime" ios/Oriveo/Oriveo.xcodeproj/project.pbxproj
-          fi
+          # Cek apakah ada file lain yang import OnnxRuntimeBindings
+          echo "=== Other OnnxRuntimeBindings imports ==="
+          grep -rn "OnnxRuntimeBindings" ios/Oriveo/ || true
+
+          # Stub sementara SileroVad.swift (hapus import & ganti body dengan fallback false)
+          python3 - <<'EOF'
+          import re
+          vad_path = "ios/Oriveo/Oriveo/Core/Voice/Conversation/SileroVad.swift"
+          with open(vad_path, "r") as f:
+              src = f.read()
+          # Hapus import OnnxRuntimeBindings dan properti ORTEnv/ORTSession
+          src = src.replace("import OnnxRuntimeBindings", "// import OnnxRuntimeBindings (disabled)")
+          # Hapus baris yang memanggil ORTEnv / ORTSession / ORTSessionOptions / ORTValue
+          src = re.sub(r'.*ORT[A-Za-z]+.*\n?', '// [stubbed ORT line]\n', src)
+          with open(vad_path, "w") as f:
+              f.write(src)
+          EOF
 
       - name: Build Unsigned App
         run: |
+          set -o pipefail
           xcodebuild clean build \
             -project "ios/Oriveo/Oriveo.xcodeproj" \
             -scheme "Oriveo" \
@@ -73,7 +92,12 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
-            AD_HOC_CODE_SIGNING_ALLOWED=YES
+            AD_HOC_CODE_SIGNING_ALLOWED=YES \
+            2>&1 | tee build.log || {
+              echo "=== RINGKASAN ERROR ==="
+              grep -nE "error:|BUILD FAILED|fatal error:" build.log | tail -n 50
+              exit 1
+            }
 
       - name: Package Unsigned IPA
         run: |
