@@ -15,9 +15,82 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Audit onnxruntime usage in Oriveo
+      - name: Strip unused onnxruntime dependency
         run: |
-          echo "=== Files importing onnxruntime ==="
-          grep -rn "onnxruntime" ios/Oriveo/ || true
-          echo "=== Checking project.pbxproj references ==="
-          grep -n -C 2 "onnxruntime" ios/Oriveo/Oriveo.xcodeproj/project.pbxproj || true
+          python3 - <<'EOF'
+          import json, re
+
+          # 1. Hapus semua referensi & blok onnxruntime di project.pbxproj
+          pbx_path = "ios/Oriveo/Oriveo.xcodeproj/project.pbxproj"
+          with open(pbx_path, "r") as f:
+              content = f.read()
+
+          # Hapus blok XCRemoteSwiftPackageReference & XCSwiftPackageProductDependency milik onnxruntime
+          content = re.sub(
+              r'\t\tD40000032F70000100000001 /\* XCRemoteSwiftPackageReference "onnxruntime-swift-package-manager" \*/ = \{.*?\n\t\t\};\n',
+              '', content, flags=re.DOTALL
+          )
+          content = re.sub(
+              r'\t\tD40000022F70000100000001 /\* onnxruntime \*/ = \{.*?\n\t\t\};\n',
+              '', content, flags=re.DOTALL
+          )
+          # Hapus baris tunggal PBXBuildFile, Frameworks, packageProductDependencies, packageReferences
+          lines = [
+              line for line in content.splitlines(True)
+              if "onnxruntime" not in line and "D40000012F70000100000001" not in line
+          ]
+          with open(pbx_path, "w") as f:
+              f.writelines(lines)
+
+          # 2. Hapus entri onnxruntime dari Package.resolved
+          res_path = "ios/Oriveo/Oriveo.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
+          with open(res_path, "r") as f:
+              data = json.load(f)
+          if "pins" in data:
+              data["pins"] = [p for p in data["pins"] if p.get("identity") != "onnxruntime-swift-package-manager"]
+          with open(res_path, "w") as f:
+              json.dump(data, f, indent=2)
+              f.write("\n")
+
+          print("onnxruntime references removed successfully.")
+          EOF
+
+          # Pastikan tidak ada sisa kata onnxruntime di project.pbxproj
+          if grep -q "onnxruntime" ios/Oriveo/Oriveo.xcodeproj/project.pbxproj; then
+            echo "WARNING: masih ada sisa onnxruntime:"
+            grep -n "onnxruntime" ios/Oriveo/Oriveo.xcodeproj/project.pbxproj
+          fi
+
+      - name: Build Unsigned App
+        run: |
+          xcodebuild clean build \
+            -project "ios/Oriveo/Oriveo.xcodeproj" \
+            -scheme "Oriveo" \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES
+
+      - name: Package Unsigned IPA
+        run: |
+          APP_PATH=$(find build/DerivedData/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -n 1)
+          if [ -z "$APP_PATH" ]; then
+            echo "ERROR: File .app tidak ditemukan!"
+            exit 1
+          fi
+          echo "Packaging: $APP_PATH"
+          mkdir -p Payload
+          cp -r "$APP_PATH" Payload/
+          zip -qr Oriveo-unsigned.ipa Payload
+          ls -lh Oriveo-unsigned.ipa
+
+      - name: Upload IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Oriveo-unsigned-ipa
+          path: Oriveo-unsigned.ipa
+          if-no-files-found: error
