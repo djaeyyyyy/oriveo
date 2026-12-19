@@ -20,15 +20,10 @@ jobs:
           xcodebuild -version
           ls -la ios/Oriveo/
 
-      - name: Inspect and Fix ONNX Runtime SPM URL
+      - name: Redirect dead Microsoft ONNX Runtime SPM repo to mirror
         run: |
-          PBXPROJ="ios/Oriveo/Oriveo.xcodeproj/project.pbxproj"
-          grep -n "onnxruntime" "$PBXPROJ" || true
-          # Cek apakah ada file Package.resolved
-          find ios/Oriveo -name "Package.resolved" -print -exec grep -n "onnxruntime" {} \; || true
-          # Cegah git prompt interaktif dan coba inject GITHUB_TOKEN untuk akses publik GitHub
-          git config --global credential.helper ""
-          git config --global url."https://x-access-token:${{ github.token }}@github.com/".insteadOf "https://github.com/"
+          git config --global url."https://github.com/Spoken-Margins/onnxruntime-swift-package-manager.git".insteadOf "https://github.com/microsoft/onnxruntime-swift-package-manager.git"
+          git config --global url."https://github.com/Spoken-Margins/onnxruntime-swift-package-manager".insteadOf "https://github.com/microsoft/onnxruntime-swift-package-manager"
 
       - name: Build Unsigned App
         run: |
