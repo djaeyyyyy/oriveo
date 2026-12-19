@@ -20,11 +20,20 @@ jobs:
           xcodebuild -version
           ls -la ios/Oriveo/
 
-      - name: Detect Scheme and Build Unsigned App
+      - name: Inspect and Fix ONNX Runtime SPM URL
+        run: |
+          PBXPROJ="ios/Oriveo/Oriveo.xcodeproj/project.pbxproj"
+          grep -n "onnxruntime" "$PBXPROJ" || true
+          # Cek apakah ada file Package.resolved
+          find ios/Oriveo -name "Package.resolved" -print -exec grep -n "onnxruntime" {} \; || true
+          # Cegah git prompt interaktif dan coba inject GITHUB_TOKEN untuk akses publik GitHub
+          git config --global credential.helper ""
+          git config --global url."https://x-access-token:${{ github.token }}@github.com/".insteadOf "https://github.com/"
+
+      - name: Build Unsigned App
         run: |
           PROJECT_PATH="ios/Oriveo/Oriveo.xcodeproj"
-          SCHEME=$(xcodebuild -list -project "$PROJECT_PATH" -json | python3 -c "import sys, json; data = json.load(sys.stdin); print(data['project']['schemes'][0])")
-          echo "Detected scheme: $SCHEME"
+          SCHEME="Oriveo"
 
           xcodebuild clean build \
             -project "$PROJECT_PATH" \
